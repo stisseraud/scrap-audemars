@@ -15,14 +15,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Vérifier les disponibilités
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: python3 watch.py
       - name: Mémoriser l'état
         run: |
-          git add state.json
+          git add state.json status.json
           git diff --cached --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

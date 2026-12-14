@@ -9,8 +9,9 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 # ---------- Filtres à adapter ----------
@@ -24,6 +25,8 @@ PRODUCT = "10228249505686"
 BASE = "https://maap.shop.secutix.com"
 PAGE = f"{BASE}/selection/timeslotpass?productId={PRODUCT}&lang=fr"
 STATE = Path(__file__).with_name("state.json")
+STATUS = Path(__file__).with_name("status.json")
+ALERTE_BLOCAGE = timedelta(hours=2)  # au-delà, on prévient que le bot est aveugle
 JOURS = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."]
 MOIS_A_SURVEILLER = 5  # la vente ouvre 90 jours à l'avance
 
@@ -38,8 +41,9 @@ def get(path):
         try:
             with urllib.request.urlopen(request, timeout=20) as response:
                 return response.read().decode("utf-8")
-        except OSError:
-            if attempt == 2:
+        except OSError as error:
+            # Un refus du site (403, 429...) ne se règle pas en réessayant tout de suite.
+            if attempt == 2 or (isinstance(error, urllib.error.HTTPError) and error.code < 500):
                 raise
             time.sleep(3)
 
@@ -128,10 +132,41 @@ def notify(title, message):
         response.read()
 
 
+def site_unreachable(error):
+    """Blocage temporaire du site (refus, surcharge, coupure réseau)."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in (403, 429) or error.code >= 500
+    return isinstance(error, OSError)
+
+
+def save_status(status):
+    STATUS.write_text(json.dumps(status, indent=1) + "\n")
+
+
 def main():
     dry_run = "--dry-run" in sys.argv
     known = json.loads(STATE.read_text()) if STATE.exists() else {}
-    slots = find_slots()
+    status = json.loads(STATUS.read_text()) if STATUS.exists() else {}
+    now = datetime.now(timezone.utc)
+    try:
+        slots = find_slots()
+    except Exception as error:
+        if dry_run or not site_unreachable(error):
+            raise  # vraie panne (site modifié...) : le passage échoue et GitHub prévient par e-mail
+        since = datetime.fromisoformat(status.setdefault("bloque_depuis", now.isoformat()))
+        print(f"Site inaccessible ({error}), bloqué depuis {since:%d/%m %H:%M} UTC")
+        if now - since >= ALERTE_BLOCAGE and not status.get("alerte_envoyee"):
+            notify("Bot Audemars Piguet bloqué",
+                   f"Le site refuse les vérifications depuis {since:%d/%m %H:%M} UTC ({error}). "
+                   "Pas d'alerte de places tant que ça dure ; je te préviens au retour.")
+            status["alerte_envoyee"] = True
+        save_status(status)
+        return
+    if status.get("alerte_envoyee") and not dry_run:
+        notify("Bot Audemars Piguet rétabli", "Les vérifications ont repris normalement.")
+    if not dry_run:
+        save_status({})
+
     new = [slot for slot_id, slot in slots.items() if slot_id not in known]
     print(f"{len(slots)} créneau(x) disponible(s), dont {len(new)} nouveau(x)")
     if new:
